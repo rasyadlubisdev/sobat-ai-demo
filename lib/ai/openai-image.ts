@@ -1,6 +1,16 @@
-// lib/ai/openai-image.ts (dengan image editing support)
+// lib/ai/openai-image.ts (simplified with gpt-image-1 only)
 import OpenAI from 'openai';
 import { ImageGenerationRequest } from '@/lib/types/image-generation';
+
+interface ImageGeneratePayload {
+  model: "gpt-image-1";
+  prompt: string;
+  n?: number;
+  size?: "1024x1024" | "1536x1024" | "1024x1536" | "auto" | "256x256" | "512x512" | "1792x1024" | "1024x1792" | null | undefined;
+  quality?: "auto" | "high" | "low";
+  background?: "auto" | "transparent" | "opaque";
+  image?: string[];
+}
 
 export class OpenAIImageService {
   private openai: OpenAI;
@@ -12,8 +22,8 @@ export class OpenAIImageService {
   }
 
   /**
-   * Generate image dengan DALL-E 3
-   * Jika ada uploaded images, analyze dengan GPT-4 Vision dulu
+   * Generate image with gpt-image-1
+   * If uploaded images exist, analyze with GPT-4 Vision first for context
    */
   async generateImage(
     request: ImageGenerationRequest,
@@ -21,20 +31,18 @@ export class OpenAIImageService {
   ): Promise<{
     imageUrl: string;
     revisedPrompt?: string;
-    method: 'generate' | 'edit' | 'variation';
+    method: 'generate';
   }> {
-    console.log('🎨 Starting image generation...');
+    console.log('🎨 Starting image generation with gpt-image-1...');
     console.log('Uploaded images:', uploadedImages?.length || 0);
 
     try {
-      // Option 1: Jika ada uploaded images, bisa pilih edit atau generate dengan context
+      // If there are uploaded images, enhance prompt with their context
       if (uploadedImages && uploadedImages.length > 0) {
-        // Check apakah user ingin edit image atau generate baru dengan reference
-        // Untuk sekarang kita assume: generate baru dengan context dari GPT-4 Vision
         return await this.generateWithImageContext(request, uploadedImages);
       }
 
-      // Option 2: Generate tanpa image reference
+      // Generate without image reference
       return await this.generateFromPrompt(request);
 
     } catch (error) {
@@ -44,140 +52,129 @@ export class OpenAIImageService {
   }
 
   /**
-   * Generate image baru dengan context dari uploaded images
+   * Generate image with context from uploaded images
    */
   private async generateWithImageContext(
     request: ImageGenerationRequest,
-    uploadedImages: File[]
+    uploadedImages?: File[]
   ): Promise<{
     imageUrl: string;
     revisedPrompt?: string;
     method: 'generate';
   }> {
-    console.log('📸 Analyzing uploaded images with GPT-4 Vision...');
-    
-    const imageDescriptions = await this.analyzeImagesWithVision(uploadedImages);
-    
-    let enhancedPrompt = request.prompt;
-    if (imageDescriptions.length > 0) {
-      const context = imageDescriptions.join('. ');
-      enhancedPrompt = `${request.prompt}. Incorporate visual elements from: ${context}`;
-      console.log('✅ Enhanced prompt with image context');
-    }
-
-    const finalPrompt = this.buildEnhancedPrompt({
-      ...request,
-      prompt: enhancedPrompt,
-    });
-
-    const size = this.getImageSize(request.dimensions);
-
-    const response = await this.openai.images.generate({
-      model: "dall-e-3",
-      prompt: finalPrompt,
-      n: 1,
-      size: size,
-      quality: "standard",
-    });
-
-    if (!response.data?.[0]?.url) {
-      throw new Error('No image URL received');
-    }
-
-    return {
-      imageUrl: response.data[0].url,
-      revisedPrompt: response.data[0].revised_prompt,
-      method: 'generate',
-    };
-  }
-
-  /**
-   * Generate image dari prompt saja (tanpa image reference)
-   */
-  private async generateFromPrompt(
-    request: ImageGenerationRequest
-  ): Promise<{
-    imageUrl: string;
-    revisedPrompt?: string;
-    method: 'generate';
-  }> {
-    console.log('🎨 Generating from prompt only...');
+    console.log('🎨 Generating with GPT-Image-1...');
     
     const enhancedPrompt = this.buildEnhancedPrompt(request);
     const size = this.getImageSize(request.dimensions);
 
-    const response = await this.openai.images.generate({
-      model: "dall-e-3",
+    // Jika ada gambar di-upload, konversi ke base64
+    let imageInputs: string[] | undefined = undefined;
+    if (uploadedImages && uploadedImages.length > 0) {
+      imageInputs = await Promise.all(
+        uploadedImages.map(async (img) => {
+          const buffer = await img.arrayBuffer();
+          const base64 = Buffer.from(buffer).toString("base64");
+          return `data:image/png;base64,${base64}`;
+        })
+      );
+      console.log(`📸 ${imageInputs.length} image(s) attached as reference`);
+    }
+
+    // Bangun payload dinamis (prompt + optional image)
+    const payload: ImageGeneratePayload = {
+      model: "gpt-image-1",
       prompt: enhancedPrompt,
       n: 1,
-      size: size,
-      quality: "standard",
-    });
+      size,
+      quality: "auto",
+      background: "auto",
+    };
 
-    if (!response.data?.[0]?.url) {
-      throw new Error('No image URL received');
+    if (imageInputs) {
+      payload.image = imageInputs;
+    }
+
+    const response = await this.openai.images.generate(payload);
+    console.log("Raw response:", response);
+
+    const imageObject = response.data?.[0];
+    if (!imageObject) {
+      throw new Error("No image data object received");
+    }
+
+    // Ambil URL atau fallback ke base64
+    let imageUrl: string;
+    if (imageObject.url) {
+      imageUrl = imageObject.url;
+    } else if (imageObject.b64_json) {
+      imageUrl = `data:image/png;base64,${imageObject.b64_json}`;
+    } else {
+      throw new Error("No image URL or base64 data received");
     }
 
     return {
-      imageUrl: response.data[0].url,
-      revisedPrompt: response.data[0].revised_prompt,
+      imageUrl,
+      revisedPrompt: imageObject.revised_prompt,
+      method: "generate",
+    };
+  }
+
+  /**
+   * Generate image from prompt only (no image reference)
+   */
+  private async generateFromPrompt(
+    request: ImageGenerationRequest
+  ): Promise<{
+    imageUrl: string;  // bisa berupa data URL (base64)
+    revisedPrompt?: string;
+    method: 'generate';
+  }> {
+    console.log('🎨 Generating from prompt only...');
+
+    const enhancedPrompt = this.buildEnhancedPrompt(request);
+    const size = this.getImageSize(request.dimensions);
+
+    const response = await this.openai.images.generate({
+      model: "gpt-image-1",
+      prompt: enhancedPrompt,
+      n: 1,
+      size: size,
+      quality: "auto",
+      background: "auto",
+      // **Jangan** sertakan `response_format` jika API tidak mendukungnya
+    });
+
+    console.log('Raw response:', response);
+
+    const imageObject = response.data?.[0];
+    if (!imageObject) {
+      throw new Error('No image data object received');
+    }
+
+    // Coba ambil URL (jika ada), tapi fallback ke b64_json
+    let imageUrl: string;
+    if (imageObject.url) {
+      imageUrl = imageObject.url;
+    } else if (imageObject.b64_json) {
+      // bentuk data URL: "data:image/png;base64,..." atau sesuai format
+      imageUrl = `data:image/png;base64,${imageObject.b64_json}`;
+    } else {
+      throw new Error('No image URL or base64 data received');
+    }
+
+    return {
+      imageUrl,
+      revisedPrompt: imageObject.revised_prompt,  // bisa undefined
       method: 'generate',
     };
   }
 
   /**
-   * Edit existing image (untuk future feature)
-   * Requires: image file + optional mask + prompt
-   */
-  async editImage(
-    imageFile: File,
-    prompt: string,
-    maskFile?: File
-  ): Promise<string> {
-    console.log('✏️ Editing image...');
-
-    const response = await this.openai.images.edit({
-      model: "dall-e-2", // DALL-E 2 untuk editing
-      image: imageFile,
-      mask: maskFile,
-      prompt: prompt,
-      n: 1,
-      size: "1024x1024",
-    });
-
-    if (!response.data?.[0]?.url) {
-      throw new Error('No edited image URL received');
-    }
-
-    return response.data[0].url;
-  }
-
-  /**
-   * Create variations dari existing image (untuk future feature)
-   */
-  async createVariation(imageFile: File): Promise<string> {
-    console.log('🔄 Creating variation...');
-
-    const response = await this.openai.images.createVariation({
-      model: "dall-e-2", // DALL-E 2 untuk variations
-      image: imageFile,
-      n: 1,
-      size: "1024x1024",
-    });
-
-    if (!response.data?.[0]?.url) {
-      throw new Error('No variation image URL received');
-    }
-
-    return response.data[0].url;
-  }
-
-  /**
-   * Analyze images using GPT-4 Vision
+   * Analyze images using GPT-4 Vision to extract context
    */
   private async analyzeImagesWithVision(images: File[]): Promise<string[]> {
     const descriptions: string[] = [];
-    const imagesToProcess = images.slice(0, 3);
+    const imagesToProcess = images.slice(0, 3); // Limit to 3 images
 
     for (const image of imagesToProcess) {
       try {
@@ -219,6 +216,9 @@ export class OpenAIImageService {
     return descriptions;
   }
 
+  /**
+   * Convert File to base64 string
+   */
   private fileToBase64(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -228,6 +228,9 @@ export class OpenAIImageService {
     });
   }
 
+  /**
+   * Build enhanced prompt with tone and style
+   */
   private buildEnhancedPrompt(request: ImageGenerationRequest): string {
     const toneDescriptions = {
       'Professional': 'professional, clean, minimalist, corporate, sophisticated',
@@ -240,6 +243,7 @@ export class OpenAIImageService {
 
     let prompt = `${request.prompt}. Style: ${toneStyle}. High quality, detailed, vibrant colors, excellent composition. Instagram optimized.`;
 
+    // Limit prompt length
     if (prompt.length > 4000) {
       prompt = prompt.substring(0, 4000);
     }
@@ -247,18 +251,24 @@ export class OpenAIImageService {
     return prompt;
   }
 
-  private getImageSize(dimensions: { width: number; height: number }): "1024x1024" | "1792x1024" | "1024x1792" {
+  /**
+   * Get appropriate image size based on dimensions
+   */
+  private getImageSize(dimensions: { width: number; height: number }): "1024x1024" | "1536x1024" | "1024x1536" {
     const aspectRatio = dimensions.width / dimensions.height;
     
     if (Math.abs(aspectRatio - 1) < 0.3) {
-      return "1024x1024";
-    } else if (aspectRatio > 1.3) {
-      return "1792x1024";
+      return "1024x1024"; // Square (Ini sudah benar)
+    } else if (aspectRatio > 1) { // Logika disederhanakan untuk lanskap
+      return "1536x1024"; // Landscape ✅ Sesuai nilai yang didukung
     } else {
-      return "1024x1792";
+      return "1024x1536"; // Portrait ✅ Sesuai nilai yang didukung
     }
   }
 
+  /**
+   * Handle and format errors
+   */
   private handleError(error: unknown): Error {
     if (error instanceof Error) {
       if (error.message.includes('content_policy_violation')) {
