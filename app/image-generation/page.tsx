@@ -84,17 +84,19 @@ const ImageGenerationPage = () => {
     setPrompt(suggestion);
   };
 
-  // --- PERUBAHAN DI SINI ---
   const handleCreateImage = async () => {
     if (!prompt.trim()) return;
 
-    // Menyesuaikan pemanggilan generateImage: uploadedFiles sebagai argumen kedua
-    await generateImage({
-      prompt,
-      tone: selectedTone,
-      dimensions,
-      templateId: selectedTemplate?.id,
-    });
+    // TERUSKAN uploadedFiles sebagai argumen kedua
+    await generateImage(
+      {
+        prompt,
+        tone: selectedTone,
+        dimensions,
+        templateId: selectedTemplate?.id,
+      },
+      uploadedFiles   // <= penting
+    );
   };
 
   const handleDownload = (imageUrl: string, imageName: string) => {
